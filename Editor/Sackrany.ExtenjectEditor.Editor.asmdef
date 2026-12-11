@@ -1,0 +1,9 @@
+{
+    "name": "Sackrany.ExtenjectEditor.Editor",
+    "rootNamespace": "Sackrany.ExtenjectEditor",
+    "references": [],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": []
+}

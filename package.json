@@ -1,0 +1,20 @@
+{
+  "name": "com.sackrany.extenject-editor",
+  "version": "0.16.26",
+  "displayName": "Extenject Editor Icons",
+  "description": "Hierarchy and Project window icons for Extenject/Zenject: ProjectContext, SceneContext, GameObjectContext, installers (scene vs on-prefab) and *View components. No dependency on Zenject itself.",
+  "unity": "2021.3",
+  "license": "MIT",
+  "author": {
+    "name": "sackrany"
+  },
+  "keywords": [
+    "zenject",
+    "extenject",
+    "hierarchy",
+    "project",
+    "icons",
+    "editor"
+  ],
+  "category": "editor"
+}

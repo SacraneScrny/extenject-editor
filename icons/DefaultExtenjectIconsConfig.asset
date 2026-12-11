@@ -1,0 +1,17 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &9000000000000000001
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3765ed43659a4d2fbb379eda9f91756f, type: 3}
+  m_Name: DefaultExtenjectIconsConfig
+  m_EditorClassIdentifier: Sackrany.ExtenjectEditor.Editor::Sackrany.ExtenjectEditor.ExtenjectIconsConfig
+  contextTint: {r: 0.03529412, g: 0.34117647, b: 0.83921569, a: 0.42745098}
+  installerTint: {r: 0.00000000, g: 0.20000000, b: 0.43529412, a: 0.27843137}
+  orphanTint: {r: 1.00000000, g: 0.29803922, b: 0.29803922, a: 0.49019608}
