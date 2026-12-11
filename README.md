@@ -1,6 +1,6 @@
 # Extenject Editor Icons
 
-UPM package: Extenject/Zenject icons in the Hierarchy, Project window and Inspector. Author — **sackrany**.
+UPM package: Extenject/Zenject icons in the Hierarchy, Project window and Inspector.
 
 Only stock editor draw hooks, no project file mutations: the package never writes
 to `.meta` or assets, everything is drawn by dynamic editor callbacks.
