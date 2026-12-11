@@ -1,5 +1,10 @@
 # Extenject Editor Icons
 
+```
+https://github.com/SacraneScrny/extenject-editor.git
+```
+*Package Manager → + → Add package from git URL → paste.*
+
 UPM package: Extenject/Zenject icons in the Hierarchy, Project window and Inspector.
 
 Only stock editor draw hooks, no project file mutations: the package never writes
