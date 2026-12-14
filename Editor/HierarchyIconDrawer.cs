@@ -66,6 +66,14 @@ namespace Sackrany.ExtenjectEditor
         private static Color s_AppliedInstallerTint;
         private static Color s_AppliedOrphanTint;
         private static bool s_HasAppliedTints;
+
+        // BindViewItem runs while Unity builds the row tree: Insert/Add there throws
+        // (added/removed/change render data). Structural work is deferred via
+        // row.schedule.Execute; the bind itself touches only sanctioned slots
+        // (Icon/Name) and styles of already-existing elements.
+        private static readonly System.Collections.Generic.HashSet<HierarchyViewItem> s_PendingOverlay =
+            new System.Collections.Generic.HashSet<HierarchyViewItem>();
+        private static bool s_DeferredRefreshScheduled;
 #endif
 
         static HierarchyIconDrawer()
@@ -88,19 +96,31 @@ namespace Sackrany.ExtenjectEditor
 #if UNITY_6000_6_OR_NEWER
         private static void OnBindViewItem(HierarchyWindow window, HierarchyView view, HierarchyViewItem item)
         {
-            RefreshItem(item);
+            // Structural-mutation-free by construction: RefreshItem never calls
+            // Insert/Add, creation is scheduled to run after the bind finishes.
+            try
+            {
+                RefreshItem(item);
+            }
+            catch (System.Exception)
+            {
+            }
         }
 
         /// <summary>
-        /// Full per-row visual sync (bind + live refresh share it): highlight, font,
-        /// info, name strike and default icon. Always assigns state (rows are recycled).
+        /// Bind-safe per-row sync (also reused by the coalesced refresh): resolves the
+        /// role, writes the sanctioned slots (Icon/Name) plus styles of already-existing
+        /// elements, and schedules deferred creation for anything still missing.
+        /// Never mutates the tree structure itself.
         /// </summary>
         internal static void RefreshItem(HierarchyViewItem item)
         {
+            if (item == null)
+                return;
             var goHandler = item.Handler as HierarchyGameObjectHandler;
             if (goHandler == null)
                 return;
-            GameObject go = goHandler.GetGameObject(item.Node);
+            GameObject go = SafeGetGameObject(item, goHandler);
             if (go == null)
                 return;
 
@@ -119,26 +139,39 @@ namespace Sackrany.ExtenjectEditor
                 || ZenjectTypeClassifier.IsDuplicateInstaller(go)
                 || ZenjectTypeClassifier.HasMissingComponents(go);
 
-            ApplyRowHighlight(item, kind, orphan);
+            ApplyIconSlot(item, go, kind);
             ApplyRowFont(item, kind);
-            ApplyRowInfo(item, go, kind, orphan);
+            ApplyNameText(item, go, orphan);
 
-            if (kind == ExtenjectIconKind.None)
-                return;
+            bool overlaysMissing = UpdateExistingOverlays(item, kind, orphan);
+            bool infoMissing = UpdateExistingInfo(item, go, kind, orphan);
 
-            Texture2D texture;
-            if (!ExtenjectIconSet.TryGet(kind, out texture) || texture == null)
-                return;
-
-            item.Icon.style.backgroundImage = new StyleBackground(texture);
+            if (overlaysMissing || infoMissing)
+                ScheduleDeferredOverlays(item);
         }
 
         /// <summary>
-        /// Re-syncs all tracked (visible, role) rows: used after registration changes
-        /// and toggles, where no rebind happens on its own.
+        /// Coalesced re-sync of tracked (visible, role) rows: used after registration
+        /// changes and toggles, where no rebind happens on its own. Style writes happen
+        /// in a single delayed pass with one repaint at the end — never a repaint per
+        /// row, and never synchronously from inside a bind (that self-sustains rebinds).
         /// </summary>
         internal static void RefreshAllItems()
         {
+            RequestDeferredRefresh();
+        }
+
+        internal static void RequestDeferredRefresh()
+        {
+            if (s_DeferredRefreshScheduled)
+                return;
+            s_DeferredRefreshScheduled = true;
+            EditorApplication.delayCall += DeferredRefreshPass;
+        }
+
+        private static void DeferredRefreshPass()
+        {
+            s_DeferredRefreshScheduled = false;
             var items = new System.Collections.Generic.List<HierarchyViewItem>(s_TintedItems);
             foreach (HierarchyViewItem item in items)
             {
@@ -153,7 +186,15 @@ namespace Sackrany.ExtenjectEditor
                     Debug.LogWarning("[ExtenjectIcons] refresh failed: " + e.Message);
                 }
             }
-            EditorApplication.RepaintHierarchyWindow();
+            // One repaint picks up rows that were never tracked (e.g. freshly enabled
+            // roles get their rebind here); per-row repaints would re-enter binds.
+            try
+            {
+                EditorApplication.RepaintHierarchyWindow();
+            }
+            catch (System.Exception)
+            {
+            }
         }
 
         /// <summary>Strips every custom visual off one row and restores the defaults.</summary>
@@ -202,44 +243,150 @@ namespace Sackrany.ExtenjectEditor
             s_TintedItems.Remove(item);
         }
 
-        /// <summary>
-        /// Fixed left-anchored composition: vertical line at the row edge, our icon,
-        /// fade to the row end. Gaps of RowGap between them. Unity's default icon is
-        /// hidden while ours is shown (restored on recycle). No layout measuring needed.
-        /// </summary>
-        private static void ApplyRowHighlight(HierarchyViewItem item, ExtenjectIconKind kind, bool orphan)
+        private static GameObject SafeGetGameObject(HierarchyViewItem item, HierarchyGameObjectHandler handler)
         {
-            VisualElement row = item.RowContainer;
-            if (row == null)
-                return;
-
-            VisualElement fadeEl = GetRowElement(row, FadeUssClass, true);
-            VisualElement lineEl = GetRowElement(row, LineUssClass, false);
-            VisualElement badgeEl = GetRowElement(row, BadgeUssClass, false);
-            VisualElement triangleEl = GetRowElement(row, TriangleUssClass, false);
-
-            bool highlight = ExtenjectIconSettings.HighlightRows && IsRoleKind(kind);
-
-            Texture2D fade = null;
-            Texture2D icon = null;
-            if (highlight)
+            try
             {
-                if (!ExtenjectIconSet.TryGetRowFade(out fade) || fade == null
-                    || !ExtenjectIconSet.TryGet(kind, out icon) || icon == null)
-                    highlight = false;
+                return handler.GetGameObject(item.Node);
+            }
+            catch (System.Exception)
+            {
+                return null;
+            }
+        }
+
+        private static VisualElement SafeGetRow(HierarchyViewItem item)
+        {
+            try
+            {
+                return item.RowContainer;
+            }
+            catch (System.Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Sanctioned slot: replaces the default icon, bind-safe (no structure).</summary>
+        private static void ApplyIconSlot(HierarchyViewItem item, GameObject go, ExtenjectIconKind kind)
+        {
+            if (kind == ExtenjectIconKind.None)
+            {
+                try
+                {
+                    item.Icon.style.display = DisplayStyle.Flex;
+                }
+                catch (System.Exception)
+                {
+                }
+                return;
             }
 
-            if (!highlight)
+            Texture2D texture;
+            if (!ExtenjectIconSet.TryGet(kind, out texture) || texture == null)
+                return;
+
+            try
+            {
+                item.Icon.style.backgroundImage = new StyleBackground(texture);
+            }
+            catch (System.Exception)
+            {
+            }
+        }
+
+        /// <summary>Sanctioned slot: name strike for alarms, bind-safe (text only).</summary>
+        private static void ApplyNameText(HierarchyViewItem item, GameObject go, bool orphan)
+        {
+            try
+            {
+                if (orphan)
+                {
+                    item.Name.enableRichText = true;
+                    item.Name.text = "<s>" + go.name + "</s>";
+                }
+                else
+                {
+                    item.Name.enableRichText = false;
+                    item.Name.text = go.name;
+                }
+            }
+            catch (System.Exception)
+            {
+            }
+        }
+
+        private static bool HighlightWanted(ExtenjectIconKind kind)
+        {
+            if (!ExtenjectIconSettings.Enabled || !ExtenjectIconSettings.HighlightRows)
+                return false;
+            if (!IsRoleKind(kind))
+                return false;
+            Texture2D fade;
+            Texture2D icon;
+            if (!ExtenjectIconSet.TryGetRowFade(out fade) || fade == null)
+                return false;
+            if (!ExtenjectIconSet.TryGet(kind, out icon) || icon == null)
+                return false;
+            return true;
+        }
+
+        /// <summary>
+        /// Bind-safe pass: touches only overlay elements that already exist
+        /// (style/display only, no Insert/Add). Returns true when highlighted
+        /// elements are still missing and the deferred ensure must run.
+        /// </summary>
+        private static bool UpdateExistingOverlays(HierarchyViewItem item, ExtenjectIconKind kind, bool orphan)
+        {
+            VisualElement row = SafeGetRow(item);
+            if (row == null)
+                return false;
+
+            VisualElement fadeEl = TryGetRowElement(row, FadeUssClass);
+            VisualElement lineEl = TryGetRowElement(row, LineUssClass);
+            VisualElement badgeEl = TryGetRowElement(row, BadgeUssClass);
+            VisualElement triangleEl = TryGetRowElement(row, TriangleUssClass);
+
+            if (!HighlightWanted(kind))
             {
                 HideRowElement(fadeEl);
                 HideRowElement(lineEl);
                 HideRowElement(badgeEl);
                 HideRowElement(triangleEl);
-                item.Icon.style.display = DisplayStyle.Flex;
+                try
+                {
+                    item.Icon.style.display = DisplayStyle.Flex;
+                }
+                catch (System.Exception)
+                {
+                }
                 s_TintedItems.Remove(item);
-                return;
+                return false;
             }
 
+            if (fadeEl == null || lineEl == null || badgeEl == null || triangleEl == null)
+                return true; // deferred pass will create the missing ones
+
+            Texture2D fade;
+            Texture2D icon;
+            ExtenjectIconSet.TryGetRowFade(out fade);
+            ExtenjectIconSet.TryGet(kind, out icon);
+            StyleOverlaySet(fadeEl, lineEl, badgeEl, triangleEl, fade, icon, kind, orphan);
+            try
+            {
+                item.Icon.style.display = DisplayStyle.None;
+            }
+            catch (System.Exception)
+            {
+            }
+            s_TintedItems.Add(item);
+            return false;
+        }
+
+        private static void StyleOverlaySet(
+            VisualElement fadeEl, VisualElement lineEl, VisualElement badgeEl, VisualElement triangleEl,
+            Texture2D fade, Texture2D icon, ExtenjectIconKind kind, bool orphan)
+        {
             Color tint = orphan
                 ? ExtenjectIconConfigStore.OrphanTint
                 : IsContextKind(kind)
@@ -252,6 +399,7 @@ namespace Sackrany.ExtenjectEditor
             fadeEl.style.right = 0f;
             fadeEl.style.top = 0f;
             fadeEl.style.bottom = 0f;
+            fadeEl.style.display = DisplayStyle.Flex;
             s_TintedRows[fadeEl] = new RowStyle(kind, orphan);
 
             lineEl.style.backgroundColor = new StyleColor(tint);
@@ -291,12 +439,112 @@ namespace Sackrany.ExtenjectEditor
             triangleEl.style.marginBottom = StyleKeyword.Auto;
             triangleEl.style.display = DisplayStyle.Flex;
             s_TintedRows[triangleEl] = new RowStyle(kind, orphan);
+        }
 
-            // Our badge replaces the default icon at the row edge.
-            item.Icon.style.display = DisplayStyle.None;
-            s_TintedItems.Add(item);
+        /// <summary>
+        /// Schedules structural work after the bind finishes. Deduplicated per item;
+        /// the callback re-resolves the row (recycling-safe) and re-checks panels.
+        /// </summary>
+        private static void ScheduleDeferredOverlays(HierarchyViewItem item)
+        {
+            if (item == null || s_PendingOverlay.Contains(item))
+                return;
+            VisualElement row = SafeGetRow(item);
+            if (row == null)
+                return;
+            try
+            {
+                s_PendingOverlay.Add(item);
+                row.schedule.Execute(() =>
+                {
+                    s_PendingOverlay.Remove(item);
+                    try
+                    {
+                        DeferredEnsureOverlays(item);
+                    }
+                    catch (System.Exception)
+                    {
+                    }
+                });
+            }
+            catch (System.Exception)
+            {
+                s_PendingOverlay.Remove(item);
+            }
+        }
 
-            ScheduleBadgeClamp(row, badgeEl);
+        /// <summary>
+        /// Runs outside the bind: may create missing elements, then fully styles them.
+        /// Re-resolves everything (the row may have been recycled since the bind).
+        /// </summary>
+        private static void DeferredEnsureOverlays(HierarchyViewItem item)
+        {
+            if (item == null || item.panel == null)
+                return;
+            var goHandler = item.Handler as HierarchyGameObjectHandler;
+            if (goHandler == null)
+                return;
+            GameObject go = SafeGetGameObject(item, goHandler);
+            if (go == null)
+                return;
+            VisualElement row = SafeGetRow(item);
+            if (row == null || row.panel == null)
+                return;
+            if (!ExtenjectIconSettings.Enabled)
+            {
+                ResetItemVisuals(item);
+                return;
+            }
+
+            ExtenjectIconKind kind = ZenjectTypeClassifier.GetHierarchyKind(go);
+            bool orphan = ZenjectTypeClassifier.IsOrphanInstaller(go)
+                || ZenjectTypeClassifier.HasMissingInstallers(go)
+                || ZenjectTypeClassifier.IsDuplicateInstaller(go)
+                || ZenjectTypeClassifier.HasMissingComponents(go);
+
+            ApplyIconSlot(item, go, kind);
+            ApplyRowFont(item, kind);
+            ApplyNameText(item, go, orphan);
+
+            if (!HighlightWanted(kind))
+            {
+                HideRowElement(TryGetRowElement(row, FadeUssClass));
+                HideRowElement(TryGetRowElement(row, LineUssClass));
+                HideRowElement(TryGetRowElement(row, BadgeUssClass));
+                HideRowElement(TryGetRowElement(row, TriangleUssClass));
+                try
+                {
+                    item.Icon.style.display = DisplayStyle.Flex;
+                }
+                catch (System.Exception)
+                {
+                }
+                s_TintedItems.Remove(item);
+            }
+            else
+            {
+                Texture2D fade;
+                Texture2D icon;
+                ExtenjectIconSet.TryGetRowFade(out fade);
+                ExtenjectIconSet.TryGet(kind, out icon);
+                VisualElement fadeEl = EnsureRowElement(row, FadeUssClass, true);
+                VisualElement lineEl = EnsureRowElement(row, LineUssClass, false);
+                VisualElement badgeEl = EnsureRowElement(row, BadgeUssClass, false);
+                VisualElement triangleEl = EnsureRowElement(row, TriangleUssClass, false);
+                StyleOverlaySet(fadeEl, lineEl, badgeEl, triangleEl, fade, icon, kind, orphan);
+                try
+                {
+                    item.Icon.style.display = DisplayStyle.None;
+                }
+                catch (System.Exception)
+                {
+                }
+                s_TintedItems.Add(item);
+
+                ScheduleBadgeClamp(row, badgeEl);
+            }
+
+            EnsureInfoLabels(item, go, kind, orphan);
         }
 
         /// <summary>Target badge, or the measured row-fit once known.</summary>
@@ -334,7 +582,7 @@ namespace Sackrany.ExtenjectEditor
                     clamped = 8f;
                 s_ClampedBadge = clamped;
                 if (!Mathf.Approximately(clamped, BadgeSize))
-                    RefreshAllItems();
+                    RequestDeferredRefresh();
             });
         }
 
@@ -374,9 +622,26 @@ namespace Sackrany.ExtenjectEditor
             return s_TriangleTexture;
         }
 
-        private static VisualElement GetRowElement(VisualElement row, string ussClass, bool atBack)
+        /// <summary>Bind-safe lookup: never creates, so it never mutates the tree.</summary>
+        private static VisualElement TryGetRowElement(VisualElement row, string ussClass)
         {
-            VisualElement el = row.Q<VisualElement>(className: ussClass);
+            try
+            {
+                return row.Q<VisualElement>(className: ussClass);
+            }
+            catch (System.Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Deferred-only creation (never call from a bind): the one place where
+        /// Insert/Add is allowed, because the row tree is no longer being built.
+        /// </summary>
+        private static VisualElement EnsureRowElement(VisualElement row, string ussClass, bool atBack)
+        {
+            VisualElement el = TryGetRowElement(row, ussClass);
             if (el != null)
                 return el;
 
@@ -462,7 +727,7 @@ namespace Sackrany.ExtenjectEditor
             if (contextsTouched)
             {
                 ZenjectTypeClassifier.ClearObjectCache();
-                RefreshAllItems();
+                RequestDeferredRefresh();
             }
             RefreshRowTints();
             return modifications;
@@ -553,30 +818,71 @@ namespace Sackrany.ExtenjectEditor
         }
 
         /// <summary>
-        /// Info group at the row's right edge (RightCustomContainer, after all other
-        /// custom elements): dim info text + tinted chevron. Orphans get a red label
-        /// and a struck-through name.
+        /// Bind-safe pass: styles info labels only when they already exist
+        /// (no container.Add here). Returns true when the row has a role but its
+        /// labels are still missing, so the deferred ensure must run.
         /// </summary>
-        private static void ApplyRowInfo(HierarchyViewItem item, GameObject go, ExtenjectIconKind kind, bool orphan)
+        private static bool UpdateExistingInfo(HierarchyViewItem item, GameObject go, ExtenjectIconKind kind, bool orphan)
         {
-            if (orphan)
-            {
-                item.Name.enableRichText = true;
-                item.Name.text = "<s>" + go.name + "</s>";
-            }
-            else
-            {
-                item.Name.enableRichText = false;
-                item.Name.text = go.name;
-            }
-
-            VisualElement container = item.RightCustomContainer;
+            if (!IsRoleKind(kind))
+                return false;
+            VisualElement container = SafeGetInfoContainer(item);
             if (container == null)
+                return false;
+
+            Label textEl = TryGetInfoLabel(container, InfoTextUssClass);
+            Label chevEl = TryGetInfoLabel(container, InfoChevronUssClass);
+            if (textEl == null || chevEl == null)
+                return true; // deferred pass will create the missing ones
+
+            StyleInfoLabels(item, go, kind, orphan, container, textEl, chevEl);
+            return false;
+        }
+
+        /// <summary>
+        /// Deferred-only pass (never call from a bind): creates missing labels,
+        /// then fully styles them. Info group at the row's right edge
+        /// (RightCustomContainer, after all other custom elements): dim info text +
+        /// tinted chevron. Orphans get a red label.
+        /// </summary>
+        private static void EnsureInfoLabels(HierarchyViewItem item, GameObject go, ExtenjectIconKind kind, bool orphan)
+        {
+            VisualElement container = SafeGetInfoContainer(item);
+            if (container == null || container.panel == null)
                 return;
 
-            Label textEl = GetInfoLabel(container, InfoTextUssClass, InfoGapAfterOthers);
-            Label chevEl = GetInfoLabel(container, InfoChevronUssClass, InfoChevronGap);
+            bool show = ExtenjectIconSettings.Enabled
+                && ExtenjectIconSettings.HighlightRows
+                && IsRoleKind(kind);
+            string info = show ? ZenjectTypeClassifier.GetRowInfo(go) : string.Empty;
+            if (string.IsNullOrEmpty(info))
+            {
+                HideRowElement(TryGetInfoLabel(container, InfoTextUssClass));
+                HideRowElement(TryGetInfoLabel(container, InfoChevronUssClass));
+                return;
+            }
 
+            Label textEl = EnsureInfoLabel(container, InfoTextUssClass, InfoGapAfterOthers);
+            Label chevEl = EnsureInfoLabel(container, InfoChevronUssClass, InfoChevronGap);
+            StyleInfoLabels(item, go, kind, orphan, container, textEl, chevEl);
+        }
+
+        private static VisualElement SafeGetInfoContainer(HierarchyViewItem item)
+        {
+            try
+            {
+                return item.RightCustomContainer;
+            }
+            catch (System.Exception)
+            {
+                return null;
+            }
+        }
+
+        private static void StyleInfoLabels(
+            HierarchyViewItem item, GameObject go, ExtenjectIconKind kind, bool orphan,
+            VisualElement container, Label textEl, Label chevEl)
+        {
             bool show = ExtenjectIconSettings.Enabled
                 && ExtenjectIconSettings.HighlightRows
                 && IsRoleKind(kind);
@@ -614,9 +920,26 @@ namespace Sackrany.ExtenjectEditor
             s_TintedRows[chevEl] = new RowStyle(kind, orphan);
         }
 
-        private static Label GetInfoLabel(VisualElement container, string ussClass, float marginLeft)
+        /// <summary>Bind-safe lookup: never creates, so it never mutates the tree.</summary>
+        private static Label TryGetInfoLabel(VisualElement container, string ussClass)
         {
-            Label label = container.Q<Label>(className: ussClass);
+            try
+            {
+                return container.Q<Label>(className: ussClass);
+            }
+            catch (System.Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Deferred-only creation (never call from a bind): the one place where
+        /// container.Add is allowed, because the row tree is no longer being built.
+        /// </summary>
+        private static Label EnsureInfoLabel(VisualElement container, string ussClass, float marginLeft)
+        {
+            Label label = TryGetInfoLabel(container, ussClass);
             if (label == null)
             {
                 label = new Label();

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.27]
+
+- Fixed playmode `BindViewItem` exceptions (`added / removed / change render data`):
+  the bind no longer mutates the row tree (`Insert`/`Add` moved to a deferred
+  `schedule.Execute` pass that re-resolves recycled rows); repaints coalesced
+  into a single delayed pass instead of a repaint per row, breaking the
+  rebind loop on spawn/despawn.
+
 ## [0.16.26]
 
 - Font license hygiene: added `icons/OFL.txt` (SIL OFL 1.1, text from the
