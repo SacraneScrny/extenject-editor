@@ -43,7 +43,7 @@ Priority on one object: context > installer > View.
 - Project: badges only (`projectWindowItemOnGUI`) — list: row end −28px, grid: preview corner.
 - Inspector: append-only to the header (`finishedDefaultHeaderGUI`) — components, scripts, SO.
 - Highlight colors: `icons/DefaultExtenjectIconsConfig` in the package (contexts, installers, orphans `orphanTint`); your own — `Tools/Extenject Icons/Open Config` (creates `Assets/ExtenjectIconsConfig.asset`).
-- Label font: JetBrains Mono © JetBrains, SIL Open Font License 1.1 — license text in `icons/OFL.txt`.
+- Label font: default editor font (the bundled JetBrains Mono in `icons/` is unused for now: a custom FontAsset outlived its native material and crashed playmode rendering, see 0.16.30).
 - Settings: `Enabled`, `Show *View Icons`, `Highlight Rows`.
 
 ## Structure

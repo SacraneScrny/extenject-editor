@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.30]
+
+- Removed the custom role font entirely (binary experiment for playmode render
+  violations): no `Font`/`FontAsset` lookup, creation or assignment anywhere —
+  row and info labels use the default editor font. A dead TextCore material was
+  the prime suspect behind `MissingReferenceException: Material` plus the
+  `generateVisualContent` add/remove/change trio (all surfaced without managed
+  stacks, i.e. from native text rendering). TTF + OFL stay in `icons/` unused.
+
 ## [0.16.29]
 
 - All deferred UI work moved from `row.schedule` to `EditorApplication.delayCall`

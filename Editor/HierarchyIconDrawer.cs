@@ -451,7 +451,6 @@ namespace Sackrany.ExtenjectEditor
                 || ZenjectTypeClassifier.HasMissingComponents(go);
 
             ApplyIconSlot(item, go, kind);
-            ApplyRowFont(item, kind);
             ApplyNameText(item, go, orphan);
 
             if (!HighlightWanted(kind))
@@ -769,37 +768,6 @@ namespace Sackrany.ExtenjectEditor
         }
 
         /// <summary>
-        /// Role font for the row name (contexts/installers only, View excluded).
-        /// Public item.Name inline style, reset on recycle — Unity's global fonts untouched.
-        /// </summary>
-        private static void ApplyRowFont(HierarchyViewItem item, ExtenjectIconKind kind)
-        {
-            if (!ExtenjectIconSettings.Enabled || !IsRoleKind(kind))
-            {
-                item.Name.style.unityFont = StyleKeyword.Null;
-                item.Name.style.unityFontDefinition = StyleKeyword.Null;
-                return;
-            }
-
-            Font font;
-            UnityEngine.TextCore.Text.FontAsset fontAsset;
-            bool hasFont = ExtenjectFontSet.TryGetRoleFont(out font) && font != null;
-            bool hasAsset = ExtenjectFontSet.TryGetRoleFontAsset(out fontAsset) && fontAsset != null;
-            if (!hasFont && !hasAsset)
-            {
-                item.Name.style.unityFont = StyleKeyword.Null;
-                item.Name.style.unityFontDefinition = StyleKeyword.Null;
-                return;
-            }
-
-            // Font definition wins over plain font in UITK; set both to cover both generators.
-            if (hasFont)
-                item.Name.style.unityFont = new StyleFont(font);
-            if (hasAsset)
-                item.Name.style.unityFontDefinition = new StyleFontDefinition(fontAsset);
-        }
-
-        /// <summary>
         /// Deferred-only pass (never call from a bind): creates missing labels,
         /// then fully styles them. Info group at the row's right edge
         /// (RightCustomContainer, after all other custom elements): dim info text +
@@ -854,18 +822,16 @@ namespace Sackrany.ExtenjectEditor
                 return;
             }
 
-            Font font;
-            UnityEngine.TextCore.Text.FontAsset fontAsset;
-            bool hasFont = ExtenjectFontSet.TryGetRoleFont(out font) && font != null;
-            bool hasAsset = ExtenjectFontSet.TryGetRoleFontAsset(out fontAsset) && fontAsset != null;
-
             Color textColor = InfoTextColor;
             if (orphan)
             {
                 Color orphanTint = ExtenjectIconConfigStore.OrphanTint;
                 textColor = new Color(orphanTint.r, orphanTint.g, orphanTint.b, 0.95f);
             }
-            SetupInfoLabel(textEl, info, textColor, hasFont ? font : null, hasAsset ? fontAsset : null);
+            // Default editor font on purpose: custom FontAssets can outlive their
+            // native material across playmode transitions and then throw from
+            // text rendering (see 0.16.30).
+            SetupInfoLabel(textEl, info, textColor);
 
             Color tint = orphan
                 ? ExtenjectIconConfigStore.OrphanTint
@@ -873,7 +839,7 @@ namespace Sackrany.ExtenjectEditor
                     ? ExtenjectIconConfigStore.ContextTint
                     : ExtenjectIconConfigStore.InstallerTint;
             Color chevronTint = new Color(tint.r, tint.g, tint.b, InfoChevronAlpha);
-            SetupInfoLabel(chevEl, "<", chevronTint, hasFont ? font : null, hasAsset ? fontAsset : null);
+            SetupInfoLabel(chevEl, "<", chevronTint);
             chevEl.style.marginRight = InfoRightReserve; // keep clear of the absolute triangle
 
             s_TintedRows[textEl] = new RowStyle(kind, orphan);
@@ -912,18 +878,10 @@ namespace Sackrany.ExtenjectEditor
             return label;
         }
 
-        private static void SetupInfoLabel(Label label, string text, Color color, Font font, UnityEngine.TextCore.Text.FontAsset fontAsset)
+        private static void SetupInfoLabel(Label label, string text, Color color)
         {
             label.text = text;
             label.style.color = new StyleColor(color);
-            if (font != null)
-                label.style.unityFont = new StyleFont(font);
-            else
-                label.style.unityFont = StyleKeyword.Null;
-            if (fontAsset != null)
-                label.style.unityFontDefinition = new StyleFontDefinition(fontAsset);
-            else
-                label.style.unityFontDefinition = StyleKeyword.Null;
             label.style.display = DisplayStyle.Flex;
         }
 
