@@ -31,6 +31,19 @@ namespace Sackrany.ExtenjectEditor
 
         private static void OnProjectItemGUI(string guid, Rect selectionRect)
         {
+            // Throws inside projectWindowItemOnGUI corrupt the Project window's
+            // IMGUI state the same way: never propagate.
+            try
+            {
+                DrawProjectBadge(guid, selectionRect);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void DrawProjectBadge(string guid, Rect selectionRect)
+        {
             if (!ExtenjectIconSettings.Enabled || string.IsNullOrEmpty(guid))
                 return;
 

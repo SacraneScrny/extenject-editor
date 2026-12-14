@@ -1,3 +1,4 @@
+using System;
 using UnityEditor;
 using UnityEngine;
 
@@ -20,11 +21,24 @@ namespace Sackrany.ExtenjectEditor
 
         private static void OnHeaderGUI(Editor editor)
         {
+            // Any throw here unbalances the Inspector's GUILayout stack and spams
+            // "Invalid GUILayout state" for every later drawer: never propagate.
+            try
+            {
+                DrawHeaderBadge(editor);
+            }
+            catch (System.Exception)
+            {
+            }
+        }
+
+        private static void DrawHeaderBadge(Editor editor)
+        {
             if (!ExtenjectIconSettings.Enabled || editor == null || editor.target == null)
                 return;
 
             ExtenjectIconKind kind = ExtenjectIconKind.None;
-            Object target = editor.target;
+            UnityEngine.Object target = editor.target;
 
             var component = target as Component;
             if (component != null && component.gameObject != null)

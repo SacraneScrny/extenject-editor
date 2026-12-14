@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.29]
+
+- All deferred UI work moved from `row.schedule` to `EditorApplication.delayCall`
+  (panel-scheduled actions can tick inside the render pass; delayCall always runs
+  outside it); badge clamp measured the same way. No `schedule.Execute` remains.
+- IMGUI callbacks hardened: `finishedDefaultHeaderGUI`, `projectWindowItemOnGUI`
+  and legacy hierarchy drawers swallow exceptions so a dead playmode object can no
+  longer unbalance the GUILayout stack (`Invalid GUILayout state` cascades).
+
 ## [0.16.28]
 
 - Hardened playmode rendering violations: the bind now performs zero UI work

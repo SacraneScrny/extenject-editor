@@ -98,6 +98,9 @@ namespace Sackrany.ExtenjectEditor
                 s_TintedRows.Clear();
                 s_TintedItems.Clear();
                 s_PendingOverlay.Clear();
+                s_BadgeClampRow = null;
+                s_BadgeClampScheduled = false;
+                s_BadgeClampRetries = 0;
                 s_ClampedBadge = 0f;
                 s_DeferredRefreshScheduled = false;
                 s_TintsRefreshScheduled = false;
@@ -378,34 +381,43 @@ namespace Sackrany.ExtenjectEditor
         }
 
         /// <summary>
-        /// Schedules structural work after the bind finishes. Deduplicated per item;
-        /// the callback re-resolves the row (recycling-safe) and re-checks panels.
+        /// Schedules structural work outside the render loop. Uses delayCall —
+        /// not row.schedule: panel-scheduled actions can tick inside the render
+        /// pass, while delayCall always runs on the plain editor update.
+        /// Deduplicated per item; the pass re-resolves rows (recycling-safe).
         /// </summary>
         private static void ScheduleDeferredOverlays(HierarchyViewItem item)
         {
             if (item == null || s_PendingOverlay.Contains(item))
                 return;
-            VisualElement row = SafeGetRow(item);
-            if (row == null)
-                return;
             try
             {
                 s_PendingOverlay.Add(item);
-                row.schedule.Execute(() =>
-                {
-                    s_PendingOverlay.Remove(item);
-                    try
-                    {
-                        DeferredEnsureOverlays(item);
-                    }
-                    catch (System.Exception)
-                    {
-                    }
-                });
+                EditorApplication.delayCall += RunPendingOverlays;
             }
             catch (System.Exception)
             {
                 s_PendingOverlay.Remove(item);
+            }
+        }
+
+        private static void RunPendingOverlays()
+        {
+            if (s_PendingOverlay.Count == 0)
+                return;
+            var pending = new System.Collections.Generic.List<HierarchyViewItem>(s_PendingOverlay);
+            s_PendingOverlay.Clear();
+            foreach (HierarchyViewItem item in pending)
+            {
+                if (item == null || item.panel == null)
+                    continue;
+                try
+                {
+                    DeferredEnsureOverlays(item);
+                }
+                catch (System.Exception)
+                {
+                }
             }
         }
 
@@ -492,34 +504,58 @@ namespace Sackrany.ExtenjectEditor
         /// <summary>
         /// Badge target is 22px, but the row height is Unity's: measure the live row
         /// once (all rows share the height) and shrink every badge to fit — no bleed
-        /// into neighbour rows on any theme or scale.
+        /// into neighbour rows on any theme or scale. Measured on delayCall
+        /// (outside the render), retried while layout is not ready yet.
         /// </summary>
+        private static VisualElement s_BadgeClampRow;
+        private static bool s_BadgeClampScheduled;
+        private static int s_BadgeClampRetries;
+
         private static void ScheduleBadgeClamp(VisualElement row, VisualElement badgeEl)
         {
             if (s_ClampedBadge > 0f || row == null || badgeEl == null)
                 return;
-            badgeEl.schedule.Execute(() =>
+            if (s_BadgeClampScheduled)
+                return;
+            s_BadgeClampRow = row;
+            s_BadgeClampScheduled = true;
+            EditorApplication.delayCall += MeasureBadgeClamp;
+        }
+
+        private static void MeasureBadgeClamp()
+        {
+            s_BadgeClampScheduled = false;
+            if (s_ClampedBadge > 0f)
+                return;
+            VisualElement row = s_BadgeClampRow;
+            if (row == null || row.panel == null)
+                return;
+            float h = 0f;
+            try
             {
-                if (s_ClampedBadge > 0f || row.panel == null)
-                    return;
-                float h = 0f;
-                try
+                h = row.resolvedStyle.height;
+            }
+            catch (System.Exception)
+            {
+                h = 0f;
+            }
+            if (h <= 0f)
+            {
+                if (s_BadgeClampRetries < 10)
                 {
-                    h = row.resolvedStyle.height;
+                    s_BadgeClampRetries++;
+                    s_BadgeClampScheduled = true;
+                    EditorApplication.delayCall += MeasureBadgeClamp;
                 }
-                catch (System.Exception)
-                {
-                    h = 0f;
-                }
-                if (h <= 0f)
-                    return;
-                float clamped = Mathf.Min(BadgeSize, h);
-                if (clamped < 8f)
-                    clamped = 8f;
-                s_ClampedBadge = clamped;
-                if (!Mathf.Approximately(clamped, BadgeSize))
-                    RequestDeferredRefresh();
-            });
+                return;
+            }
+            s_BadgeClampRetries = 0;
+            float clamped = Mathf.Min(BadgeSize, h);
+            if (clamped < 8f)
+                clamped = 8f;
+            s_ClampedBadge = clamped;
+            if (!Mathf.Approximately(clamped, BadgeSize))
+                RequestDeferredRefresh();
         }
 
         private static void SetupFadeElement(VisualElement el, Texture2D texture, Color tint)
@@ -922,18 +958,47 @@ namespace Sackrany.ExtenjectEditor
 #if UNITY_6000_5_OR_NEWER
         private static void OnLegacyItemGUI(EntityId entityId, Rect selectionRect)
         {
-            GameObject go = EditorUtility.EntityIdToObject(entityId) as GameObject;
+            GameObject go = null;
+            try
+            {
+                go = EditorUtility.EntityIdToObject(entityId) as GameObject;
+            }
+            catch (System.Exception)
+            {
+                return;
+            }
             DrawLegacy(go, selectionRect);
         }
 #else
         private static void OnLegacyItemGUI(int instanceID, Rect selectionRect)
         {
-            GameObject go = EditorUtility.InstanceIDToObject(instanceID) as GameObject;
+            GameObject go = null;
+            try
+            {
+                go = EditorUtility.InstanceIDToObject(instanceID) as GameObject;
+            }
+            catch (System.Exception)
+            {
+                return;
+            }
             DrawLegacy(go, selectionRect);
         }
 #endif
 
         private static void DrawLegacy(GameObject go, Rect selectionRect)
+        {
+            // Legacy IMGUI callback: stale entity ids in playmode must not
+            // propagate and unbalance the Hierarchy's GUILayout stack.
+            try
+            {
+                DrawLegacyBadge(go, selectionRect);
+            }
+            catch (System.Exception)
+            {
+            }
+        }
+
+        private static void DrawLegacyBadge(GameObject go, Rect selectionRect)
         {
             if (!ExtenjectIconSettings.Enabled || go == null)
                 return;
