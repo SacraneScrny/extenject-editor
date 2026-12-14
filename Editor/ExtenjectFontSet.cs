@@ -23,6 +23,14 @@ namespace Sackrany.ExtenjectEditor
                 s_RoleFont = null;
                 s_RoleFontAsset = null;
             };
+            // Playmode transitions and reimports can destroy the native material
+            // owned by the cached FontAsset while the managed wrapper survives —
+            // using it then throws MissingReferenceException from text rendering.
+            EditorApplication.playModeStateChanged += delegate
+            {
+                s_RoleFont = null;
+                s_RoleFontAsset = null;
+            };
         }
 
         public static bool TryGetRoleFont(out Font font)
@@ -49,8 +57,24 @@ namespace Sackrany.ExtenjectEditor
         {
             if (s_RoleFontAsset != null)
             {
-                fontAsset = s_RoleFontAsset;
-                return true;
+                // The managed wrapper can outlive its native material (playmode
+                // without domain reload, reimport): validate before handing out.
+                bool dead = false;
+                try
+                {
+                    dead = s_RoleFontAsset.material == null;
+                }
+                catch (System.Exception)
+                {
+                    dead = true;
+                }
+                if (dead)
+                    s_RoleFontAsset = null;
+                else
+                {
+                    fontAsset = s_RoleFontAsset;
+                    return true;
+                }
             }
             Font font;
             if (!TryGetRoleFont(out font) || font == null)

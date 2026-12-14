@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.16.28]
+
+- Hardened playmode rendering violations: the bind now performs zero UI work
+  (only schedules the deferred pass), so no tree or render-data write can run
+  inside `generateVisualContent`/render; tint refreshes are coalesced into a
+  delayed pass; row caches reset on playmode transitions.
+- Fixed `MissingReferenceException: Material destroyed`: the cached TextCore
+  `FontAsset` is validated (native material check with rebuild) and dropped on
+  playmode transitions instead of outliving its material.
+
 ## [0.16.27]
 
 - Fixed playmode `BindViewItem` exceptions (`added / removed / change render data`):

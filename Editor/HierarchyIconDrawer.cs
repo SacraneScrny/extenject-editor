@@ -67,13 +67,14 @@ namespace Sackrany.ExtenjectEditor
         private static Color s_AppliedOrphanTint;
         private static bool s_HasAppliedTints;
 
-        // BindViewItem runs while Unity builds the row tree: Insert/Add there throws
-        // (added/removed/change render data). Structural work is deferred via
-        // row.schedule.Execute; the bind itself touches only sanctioned slots
-        // (Icon/Name) and styles of already-existing elements.
+        // Binds can fire while Unity renders the tree (generateVisualContent /
+        // render pass), where ANY tree or render-data write throws. So the bind
+        // does zero UI work — it only schedules a deferred pass that runs outside
+        // the render. All creation and styling lives in the deferred pass.
         private static readonly System.Collections.Generic.HashSet<HierarchyViewItem> s_PendingOverlay =
             new System.Collections.Generic.HashSet<HierarchyViewItem>();
         private static bool s_DeferredRefreshScheduled;
+        private static bool s_TintsRefreshScheduled;
 #endif
 
         static HierarchyIconDrawer()
@@ -90,17 +91,28 @@ namespace Sackrany.ExtenjectEditor
 #if UNITY_6000_6_OR_NEWER
             EditorApplication.projectChanged += delegate { RefreshRowTints(); };
             Undo.postprocessModifications += OnPostprocessModifications;
+            // Playmode swaps panels and can drop native resources held by cached
+            // statics (e.g. the TextCore font material): start each mode clean.
+            EditorApplication.playModeStateChanged += delegate
+            {
+                s_TintedRows.Clear();
+                s_TintedItems.Clear();
+                s_PendingOverlay.Clear();
+                s_ClampedBadge = 0f;
+                s_DeferredRefreshScheduled = false;
+                s_TintsRefreshScheduled = false;
+            };
 #endif
         }
 
 #if UNITY_6000_6_OR_NEWER
         private static void OnBindViewItem(HierarchyWindow window, HierarchyView view, HierarchyViewItem item)
         {
-            // Structural-mutation-free by construction: RefreshItem never calls
-            // Insert/Add, creation is scheduled to run after the bind finishes.
+            // Zero UI work here by design (see field comment): even style writes
+            // can throw when the bind fires mid-render.
             try
             {
-                RefreshItem(item);
+                ScheduleDeferredOverlays(item);
             }
             catch (System.Exception)
             {
@@ -108,46 +120,22 @@ namespace Sackrany.ExtenjectEditor
         }
 
         /// <summary>
-        /// Bind-safe per-row sync (also reused by the coalesced refresh): resolves the
-        /// role, writes the sanctioned slots (Icon/Name) plus styles of already-existing
-        /// elements, and schedules deferred creation for anything still missing.
-        /// Never mutates the tree structure itself.
+        /// Safe-context full sync (delayed refresh pass only): resolves the role
+        /// and applies everything, creating elements as needed. Never call from a
+        /// bind — binds go through ScheduleDeferredOverlays.
         /// </summary>
         internal static void RefreshItem(HierarchyViewItem item)
         {
             if (item == null)
                 return;
-            var goHandler = item.Handler as HierarchyGameObjectHandler;
-            if (goHandler == null)
-                return;
-            GameObject go = SafeGetGameObject(item, goHandler);
-            if (go == null)
-                return;
-
-            if (!ExtenjectIconSettings.Enabled)
+            try
             {
-                ResetItemVisuals(item);
-                return;
+                DeferredEnsureOverlays(item);
             }
-
-            ExtenjectIconKind kind = ZenjectTypeClassifier.GetHierarchyKind(go);
-            // Alarm flag: orphan installers, contexts with missing list entries,
-            // duplicate registrations and broken scripts. Shares the orphan color,
-            // strike and splash in every drawer below.
-            bool orphan = ZenjectTypeClassifier.IsOrphanInstaller(go)
-                || ZenjectTypeClassifier.HasMissingInstallers(go)
-                || ZenjectTypeClassifier.IsDuplicateInstaller(go)
-                || ZenjectTypeClassifier.HasMissingComponents(go);
-
-            ApplyIconSlot(item, go, kind);
-            ApplyRowFont(item, kind);
-            ApplyNameText(item, go, orphan);
-
-            bool overlaysMissing = UpdateExistingOverlays(item, kind, orphan);
-            bool infoMissing = UpdateExistingInfo(item, go, kind, orphan);
-
-            if (overlaysMissing || infoMissing)
-                ScheduleDeferredOverlays(item);
+            catch (System.Exception e)
+            {
+                Debug.LogWarning("[ExtenjectIcons] refresh failed: " + e.Message);
+            }
         }
 
         /// <summary>
@@ -329,58 +317,6 @@ namespace Sackrany.ExtenjectEditor
             if (!ExtenjectIconSet.TryGet(kind, out icon) || icon == null)
                 return false;
             return true;
-        }
-
-        /// <summary>
-        /// Bind-safe pass: touches only overlay elements that already exist
-        /// (style/display only, no Insert/Add). Returns true when highlighted
-        /// elements are still missing and the deferred ensure must run.
-        /// </summary>
-        private static bool UpdateExistingOverlays(HierarchyViewItem item, ExtenjectIconKind kind, bool orphan)
-        {
-            VisualElement row = SafeGetRow(item);
-            if (row == null)
-                return false;
-
-            VisualElement fadeEl = TryGetRowElement(row, FadeUssClass);
-            VisualElement lineEl = TryGetRowElement(row, LineUssClass);
-            VisualElement badgeEl = TryGetRowElement(row, BadgeUssClass);
-            VisualElement triangleEl = TryGetRowElement(row, TriangleUssClass);
-
-            if (!HighlightWanted(kind))
-            {
-                HideRowElement(fadeEl);
-                HideRowElement(lineEl);
-                HideRowElement(badgeEl);
-                HideRowElement(triangleEl);
-                try
-                {
-                    item.Icon.style.display = DisplayStyle.Flex;
-                }
-                catch (System.Exception)
-                {
-                }
-                s_TintedItems.Remove(item);
-                return false;
-            }
-
-            if (fadeEl == null || lineEl == null || badgeEl == null || triangleEl == null)
-                return true; // deferred pass will create the missing ones
-
-            Texture2D fade;
-            Texture2D icon;
-            ExtenjectIconSet.TryGetRowFade(out fade);
-            ExtenjectIconSet.TryGet(kind, out icon);
-            StyleOverlaySet(fadeEl, lineEl, badgeEl, triangleEl, fade, icon, kind, orphan);
-            try
-            {
-                item.Icon.style.display = DisplayStyle.None;
-            }
-            catch (System.Exception)
-            {
-            }
-            s_TintedItems.Add(item);
-            return false;
         }
 
         private static void StyleOverlaySet(
@@ -735,11 +671,21 @@ namespace Sackrany.ExtenjectEditor
 
         /// <summary>
         /// Re-applies config tints to already-bound rows (config edits don't rebind rows).
-        /// Called on every recorded edit + project changes; skips work when colors
-        /// didn't change. Prunes dead elements.
+        /// Coalesced into a delayed pass: style writes must run outside the render,
+        /// and this is called from event sources (projectChanged, undo) we don't control.
+        /// Skips work when colors didn't change. Prunes dead elements.
         /// </summary>
         internal static void RefreshRowTints()
         {
+            if (s_TintsRefreshScheduled)
+                return;
+            s_TintsRefreshScheduled = true;
+            EditorApplication.delayCall += ApplyRowTintsNow;
+        }
+
+        private static void ApplyRowTintsNow()
+        {
+            s_TintsRefreshScheduled = false;
             if (s_TintedRows.Count == 0)
                 return;
 
@@ -815,28 +761,6 @@ namespace Sackrany.ExtenjectEditor
                 item.Name.style.unityFont = new StyleFont(font);
             if (hasAsset)
                 item.Name.style.unityFontDefinition = new StyleFontDefinition(fontAsset);
-        }
-
-        /// <summary>
-        /// Bind-safe pass: styles info labels only when they already exist
-        /// (no container.Add here). Returns true when the row has a role but its
-        /// labels are still missing, so the deferred ensure must run.
-        /// </summary>
-        private static bool UpdateExistingInfo(HierarchyViewItem item, GameObject go, ExtenjectIconKind kind, bool orphan)
-        {
-            if (!IsRoleKind(kind))
-                return false;
-            VisualElement container = SafeGetInfoContainer(item);
-            if (container == null)
-                return false;
-
-            Label textEl = TryGetInfoLabel(container, InfoTextUssClass);
-            Label chevEl = TryGetInfoLabel(container, InfoChevronUssClass);
-            if (textEl == null || chevEl == null)
-                return true; // deferred pass will create the missing ones
-
-            StyleInfoLabels(item, go, kind, orphan, container, textEl, chevEl);
-            return false;
         }
 
         /// <summary>
